@@ -1,12 +1,477 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
     <meta charset="UTF-8">
-    <meta http-equiv="X-UA-Compatible" content="IE=edge">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Document</title>
+    <title>СУБД - одна страница</title>
+    <!-- СТИЛЯ НЕТ, ТОЛЬКО БАЗОВЫЙ СБРОС ДЛЯ ЧИТАЕМОСТИ, БЕЗ ДИЗАЙНА -->
 </head>
 <body>
-    <p>кд чд кд чд</p>
+    <h1>СУБД (In-Memory)</h1>
+    <p>Создавайте таблицы, добавляйте/редактируйте/удаляйте записи. Работает полностью в браузере.</p>
+
+    <div>
+        <div>
+            <h3>Таблицы</h3>
+            <div id="tableList"></div>
+            <div>
+                <input type="text" id="newTableName" placeholder="имя таблицы" value="users">
+                <button id="createTableBtn">СОЗДАТЬ ТАБЛИЦУ</button>
+            </div>
+        </div>
+
+        <div>
+            <div id="currentTableInfo">
+                <h3>Текущая таблица: <span id="currentTableName">—</span></h3>
+                <button id="deleteTableBtn" style="background:crimson; color:white;">УДАЛИТЬ ТЕКУЩУЮ ТАБЛИЦУ</button>
+            </div>
+            
+            <div>
+                <h4>Добавить / редактировать запись</h4>
+                <div id="recordForm">
+                    <!-- поля будут генерироваться динамически -->
+                </div>
+                <div>
+                    <button id="saveRecordBtn">СОХРАНИТЬ (ДОБАВИТЬ/ОБНОВИТЬ)</button>
+                    <button id="cancelEditBtn">ОТМЕНА РЕДАКТИРОВАНИЯ</button>
+                </div>
+                <p><small>ID: если указать существующий — обновит, иначе создаст новую запись. Пустой ID = новая запись.</small></p>
+            </div>
+
+            <div>
+                <h4>Данные таблицы</h4>
+                <div id="recordsTable"></div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // -------- ЯДРО СУБД (in-memory) --------
+        // Структура: объект db = { "имя_таблицы": { columns: [], rows: [] } }
+        // Каждая строка - объект с полями, соответствующими колонкам.
+        // Для простоты: первая созданная таблица получает колонки по умолчанию, но можно динамически?
+        // Задание: "главное субд" — значит поддержим базовые операции: CREATE TABLE, INSERT, UPDATE, DELETE, SELECT.
+        // Сделаем гибко: при создании таблицы можно указать колонки? но интерфейс простой.
+        // Реализуем: при создании таблицы спрашиваем колонки через prompt (минимально). 
+        // Либо добавим модальный ввод. Чтобы было полноценно: создание таблицы с именем и колонками.
+        // Для удобства: при создании таблицы появляется диалог "Введите имена колонок через запятую (первая колонка 'id' всегда целое число)"
+        // Но id сделаем обязательным, автоинкремент при вставке. В таблице обязательно поле id (уникальный ключ).
+        // Другие колонки — TEXT. Обновление через ID.
+        
+        let database = {};   // { "таблица": { columns: ["id","name","age"], rows: [ {id:1,name:"alex",age:25} ] } }
+        let currentTable = null;      // имя текущей выбранной таблицы
+        let editId = null;             // какой ID редактируем (null = новая запись)
+        
+        // Вспомогательные функции
+        function generateId(tableName) {
+            let table = database[tableName];
+            if (!table || table.rows.length === 0) return 1;
+            let maxId = 0;
+            for (let row of table.rows) {
+                if (row.id > maxId) maxId = row.id;
+            }
+            return maxId + 1;
+        }
+        
+        // Создание таблицы: имя + колонки (массив строк, первая колонка всегда 'id' добавляется принудительно)
+        function createTable(tableName, userColumns) {
+            if (database[tableName]) {
+                alert(`Таблица "${tableName}" уже существует`);
+                return false;
+            }
+            // убираем пробелы, приводим к нижнему регистру для имен колонок? оставим как есть, но id не должен дублироваться
+            let columns = ['id'];
+            for (let col of userColumns) {
+                let clean = col.trim();
+                if (clean && clean !== 'id' && !columns.includes(clean)) {
+                    columns.push(clean);
+                }
+            }
+            if (columns.length === 1) {
+                // если нет колонок кроме id, добавим стандартную "data"
+                columns.push('data');
+            }
+            database[tableName] = {
+                columns: columns,
+                rows: []
+            };
+            return true;
+        }
+        
+        // Вспомогательная: вставка записи
+        function insertRow(tableName, values) {
+            let table = database[tableName];
+            if (!table) return false;
+            let newId = generateId(tableName);
+            let newRow = { id: newId };
+            // заполняем остальные колонки из values
+            for (let col of table.columns) {
+                if (col === 'id') continue;
+                if (values[col] !== undefined && values[col] !== null) {
+                    newRow[col] = String(values[col]);
+                } else {
+                    newRow[col] = '';
+                }
+            }
+            table.rows.push(newRow);
+            return newId;
+        }
+        
+        // Обновление по id
+        function updateRowById(tableName, id, values) {
+            let table = database[tableName];
+            if (!table) return false;
+            let idx = table.rows.findIndex(r => r.id == id);
+            if (idx === -1) return false;
+            let oldRow = table.rows[idx];
+            let updatedRow = { id: id };
+            for (let col of table.columns) {
+                if (col === 'id') continue;
+                if (values[col] !== undefined && values[col] !== null) {
+                    updatedRow[col] = String(values[col]);
+                } else {
+                    updatedRow[col] = oldRow[col] !== undefined ? oldRow[col] : '';
+                }
+            }
+            table.rows[idx] = updatedRow;
+            return true;
+        }
+        
+        // Удаление записи по id
+        function deleteRowById(tableName, id) {
+            let table = database[tableName];
+            if (!table) return false;
+            let idx = table.rows.findIndex(r => r.id == id);
+            if (idx === -1) return false;
+            table.rows.splice(idx, 1);
+            return true;
+        }
+        
+        // Получить все строки таблицы
+        function getRows(tableName) {
+            let table = database[tableName];
+            return table ? [...table.rows] : [];
+        }
+        
+        // Удалить таблицу
+        function dropTable(tableName) {
+            if (database[tableName]) {
+                delete database[tableName];
+                if (currentTable === tableName) {
+                    currentTable = null;
+                }
+                return true;
+            }
+            return false;
+        }
+        
+        // ---- инициализация демо-данных (пара таблиц для наглядности) ----
+        function initDemo() {
+            // создаем таблицу "users" с колонками name, age, email
+            if (!database['users']) {
+                createTable('users', ['name', 'age', 'email']);
+                insertRow('users', { name: 'Анна', age: '28', email: 'anna@example.com' });
+                insertRow('users', { name: 'Олег', age: '34', email: 'oleg@example.com' });
+                insertRow('users', { name: 'Мария', age: '25', email: 'maria@example.com' });
+            }
+            // создаем таблицу "products" с колонками title, price, stock
+            if (!database['products']) {
+                createTable('products', ['title', 'price', 'stock']);
+                insertRow('products', { title: 'Ноутбук', price: '1200', stock: '5' });
+                insertRow('products', { title: 'Мышь', price: '25', stock: '100' });
+            }
+            if (!currentTable) currentTable = 'users';
+        }
+        
+        // ---- ОТРИСОВКА ВСЕГО ИНТЕРФЕЙСА (без стилей, чистый HTML) ----
+        
+        function renderTableList() {
+            const container = document.getElementById('tableList');
+            if (!container) return;
+            let html = '<ul style="list-style:none; padding-left:0;">';
+            for (let tblName in database) {
+                let activeMark = (currentTable === tblName) ? ' ✅' : '';
+                html += `<li style="margin-bottom:8px;">
+                            <strong>📁 ${tblName}${activeMark}</strong>
+                            <button onclick="window.selectTable('${tblName}')" style="margin-left:12px;">ВЫБРАТЬ</button>
+                            <button onclick="window.deleteTablePrompt('${tblName}')" style="margin-left:6px; background:crimson; color:white;">УДАЛИТЬ ТАБЛИЦУ</button>
+                         </li>`;
+            }
+            if (Object.keys(database).length === 0) {
+                html += '<li>Нет таблиц. Создайте первую.</li>';
+            }
+            html += '</ul>';
+            container.innerHTML = html;
+            // обновим информацию о текущей таблице
+            const spanName = document.getElementById('currentTableName');
+            if (spanName) spanName.innerText = currentTable ? currentTable : '—';
+        }
+        
+        // рендер формы ввода (поля для колонок текущей таблицы)
+        function renderRecordForm() {
+            const formContainer = document.getElementById('recordForm');
+            if (!formContainer) return;
+            if (!currentTable || !database[currentTable]) {
+                formContainer.innerHTML = '<p><i>Нет выбранной таблицы. Создайте или выберите таблицу.</i></p>';
+                return;
+            }
+            let table = database[currentTable];
+            let columns = table.columns.filter(c => c !== 'id'); // id редактируем отдельно
+            let html = '<div><label>ID (для редактирования/удаления): </label><input type="number" id="editIdField" placeholder="оставьте пустым для новой записи" value="' + (editId !== null ? editId : '') + '"></div>';
+            for (let col of columns) {
+                let existingValue = '';
+                if (editId !== null) {
+                    let row = table.rows.find(r => r.id == editId);
+                    if (row && row[col] !== undefined) existingValue = row[col];
+                }
+                html += `<div><label>${col}: </label><input type="text" id="field_${col}" value="${escapeHtml(existingValue)}" style="width:250px;"></div>`;
+            }
+            formContainer.innerHTML = html;
+        }
+        
+        // вспомогательная функция для экранирования
+        function escapeHtml(str) {
+            if (!str) return '';
+            return String(str).replace(/[&<>]/g, function(m) {
+                if (m === '&') return '&amp;';
+                if (m === '<') return '&lt;';
+                if (m === '>') return '&gt;';
+                return m;
+            }).replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g, function(c) {
+                return c;
+            });
+        }
+        
+        // отображение таблицы с данными (простая HTML таблица без стилей)
+        function renderRecordsTable() {
+            const container = document.getElementById('recordsTable');
+            if (!container) return;
+            if (!currentTable || !database[currentTable]) {
+                container.innerHTML = '<p>Нет активной таблицы.</p>';
+                return;
+            }
+            let table = database[currentTable];
+            let rows = table.rows;
+            let columns = table.columns;
+            if (rows.length === 0) {
+                container.innerHTML = '<p><i>В таблице нет записей. Добавьте через форму.</i></p>';
+                return;
+            }
+            let html = '<table border="1" cellpadding="6" cellspacing="0" style="border-collapse:collapse; width:100%;">';
+            html += '<thead><tr>';
+            for (let col of columns) {
+                html += `<th>${col}</th>`;
+            }
+            html += '<th>Действия</th>';
+            html += '</tr></thead><tbody>';
+            for (let row of rows) {
+                html += '<tr>';
+                for (let col of columns) {
+                    let val = (row[col] !== undefined && row[col] !== null) ? row[col] : '';
+                    html += `<td>${escapeHtml(String(val))}</td>`;
+                }
+                html += `<td>
+                            <button onclick="window.editRecordById(${row.id})">РЕДАКТИРОВАТЬ</button>
+                            <button onclick="window.deleteRecordById(${row.id})" style="background:crimson; color:white;">УДАЛИТЬ</button>
+                         </td>`;
+                html += '</tr>';
+            }
+            html += '</tbody></table>';
+            container.innerHTML = html;
+        }
+        
+        // глобальные функции для кнопок
+        window.selectTable = function(tableName) {
+            if (database[tableName]) {
+                currentTable = tableName;
+                editId = null;
+                renderTableList();
+                renderRecordForm();
+                renderRecordsTable();
+            } else {
+                alert('Таблица не найдена');
+            }
+        };
+        
+        window.deleteTablePrompt = function(tableName) {
+            if (confirm(`Удалить таблицу "${tableName}" и все данные?`)) {
+                dropTable(tableName);
+                renderTableList();
+                if (currentTable === tableName) {
+                    currentTable = Object.keys(database)[0] || null;
+                    editId = null;
+                }
+                renderRecordForm();
+                renderRecordsTable();
+            }
+        };
+        
+        // редактирование записи по id (вызывается из таблицы)
+        window.editRecordById = function(id) {
+            if (!currentTable || !database[currentTable]) return;
+            let table = database[currentTable];
+            let exists = table.rows.some(r => r.id == id);
+            if (exists) {
+                editId = id;
+                renderRecordForm();   // обновим форму с заполнением полей
+                // также установим значение в поле id
+                const idInput = document.getElementById('editIdField');
+                if (idInput) idInput.value = id;
+            } else {
+                alert('Запись не найдена');
+            }
+        };
+        
+        window.deleteRecordById = function(id) {
+            if (!currentTable) return;
+            if (confirm(`Удалить запись с ID = ${id} ?`)) {
+                deleteRowById(currentTable, id);
+                if (editId === id) editId = null;
+                renderRecordsTable();
+                renderRecordForm();  // чтобы очистить форму если редактировали удаленное
+                renderTableList();   // обновим (статистика не нужна но пусть)
+            }
+        };
+        
+        // сохранение (добавление или обновление)
+        function saveRecord() {
+            if (!currentTable || !database[currentTable]) {
+                alert('Нет выбранной таблицы');
+                return;
+            }
+            let table = database[currentTable];
+            let idFieldElem = document.getElementById('editIdField');
+            let rawId = idFieldElem ? idFieldElem.value : '';
+            let targetId = (rawId !== null && rawId !== '') ? parseInt(rawId, 10) : null;
+            
+            // собираем значения колонок (кроме id)
+            let values = {};
+            for (let col of table.columns) {
+                if (col === 'id') continue;
+                let inputElem = document.getElementById(`field_${col}`);
+                if (inputElem) {
+                    values[col] = inputElem.value;
+                }
+            }
+            
+            // если targetId задан и не NaN, пробуем обновить
+            if (targetId && !isNaN(targetId)) {
+                let exists = table.rows.some(r => r.id === targetId);
+                if (exists) {
+                    updateRowById(currentTable, targetId, values);
+                    alert(`Запись с ID ${targetId} обновлена`);
+                    editId = null;
+                    // очищаем поле id в форме
+                    if (idFieldElem) idFieldElem.value = '';
+                    renderRecordsTable();
+                    renderRecordForm();
+                    renderTableList();
+                    return;
+                } else {
+                    // если не существует, спросим создать с таким id? но id должен быть уникальным. Лучше создать с новым id.
+                    alert(`Запись с ID ${targetId} не найдена. Будет создана новая запись (авто-ID).`);
+                    // продолжаем как вставка
+                }
+            }
+            // вставка новой записи (автоинкремент)
+            let newId = insertRow(currentTable, values);
+            alert(`Добавлена новая запись с ID = ${newId}`);
+            editId = null;
+            if (idFieldElem) idFieldElem.value = '';
+            // очистим поля формы (не обязательно но можно)
+            for (let col of table.columns) {
+                if (col === 'id') continue;
+                let inp = document.getElementById(`field_${col}`);
+                if (inp) inp.value = '';
+            }
+            renderRecordsTable();
+            renderRecordForm();
+            renderTableList();
+        }
+        
+        // отмена редактирования
+        function cancelEdit() {
+            editId = null;
+            renderRecordForm();
+            const idField = document.getElementById('editIdField');
+            if (idField) idField.value = '';
+        }
+        
+        // создание таблицы через диалог с колонками
+        function createTableWithDialog() {
+            let tableName = document.getElementById('newTableName')?.value.trim();
+            if (!tableName) {
+                alert('Введите имя таблицы');
+                return;
+            }
+            if (database[tableName]) {
+                alert(`Таблица "${tableName}" уже существует`);
+                return;
+            }
+            let columnsInput = prompt("Введите имена колонок через запятую (без id, id добавится автоматически):\nПример: name,age,email", "name,description");
+            if (columnsInput === null) return;
+            let rawCols = columnsInput.split(',').map(s => s.trim()).filter(s => s.length > 0);
+            if (rawCols.length === 0) {
+                rawCols = ['data']; // колонка по умолчанию
+            }
+            if (createTable(tableName, rawCols)) {
+                alert(`Таблица "${tableName}" создана с колонками: id, ${rawCols.join(', ')}`);
+                if (!currentTable) currentTable = tableName;
+                else currentTable = tableName;   // переключим на новую
+                editId = null;
+                renderTableList();
+                renderRecordForm();
+                renderRecordsTable();
+                // очистим поле имени
+                document.getElementById('newTableName').value = '';
+            } else {
+                alert('Не удалось создать таблицу');
+            }
+        }
+        
+        // удаление текущей таблицы (кнопка)
+        function deleteCurrentTable() {
+            if (!currentTable) {
+                alert('Нет выбранной таблицы');
+                return;
+            }
+            if (confirm(`Удалить таблицу "${currentTable}" безвозвратно?`)) {
+                dropTable(currentTable);
+                renderTableList();
+                if (!database[currentTable]) currentTable = Object.keys(database)[0] || null;
+                editId = null;
+                renderRecordForm();
+                renderRecordsTable();
+            }
+        }
+        
+        // Привязка событий после загрузки DOM
+        document.addEventListener('DOMContentLoaded', function() {
+            initDemo();
+            // рендер
+            renderTableList();
+            renderRecordForm();
+            renderRecordsTable();
+            // кнопки
+            const createBtn = document.getElementById('createTableBtn');
+            if (createBtn) createBtn.addEventListener('click', createTableWithDialog);
+            const saveBtn = document.getElementById('saveRecordBtn');
+            if (saveBtn) saveBtn.addEventListener('click', saveRecord);
+            const cancelBtn = document.getElementById('cancelEditBtn');
+            if (cancelBtn) cancelBtn.addEventListener('click', cancelEdit);
+            const delTableBtn = document.getElementById('deleteTableBtn');
+            if (delTableBtn) delTableBtn.addEventListener('click', deleteCurrentTable);
+            // для глобального доступа
+            window.saveRecord = saveRecord;
+            window.cancelEdit = cancelEdit;
+        });
+        
+        // дополнительно экспорт для кнопок в динамических списках
+        window.deleteTablePrompt = deleteTablePrompt;
+        window.selectTable = selectTable;
+        window.editRecordById = editRecordById;
+        window.deleteRecordById = deleteRecordById;
+        
+    </script>
 </body>
 </html>
